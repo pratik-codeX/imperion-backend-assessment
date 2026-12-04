@@ -1,15 +1,54 @@
 import logging
+import uuid
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-import requests
-from sqlalchemy import select
+import httpx
+from pydantic import ValidationError
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.config import settings
-from app.models import Lead, Tenant
+from app.core.security import compute_payload_hash
+from app.database import set_tenant_context
+from app.models import Lead, OutboxEvent, Tenant
+from app.schemas.webhook import LeadWebhookPayload
 
 logger = logging.getLogger(__name__)
+
+
+def normalize_legacy_payload(raw_payload: dict[str, Any]) -> LeadWebhookPayload:
+    """Validate and normalize an untrusted legacy webhook dictionary."""
+    try:
+        return LeadWebhookPayload.model_validate(raw_payload)
+    except ValidationError as exc:
+        raise ValueError(
+            "Payload must include valid external_lead_id and email"
+        ) from exc
+
+
+def build_legacy_crm_payload(
+    *,
+    lead: Lead,
+    note_contents: list[str],
+    correlation_id: str,
+) -> dict[str, Any]:
+    """Construct deterministic CRM payload from persisted lead and eager-loaded notes."""
+    return {
+        "lead_id": str(lead.id),
+        "external_lead_id": lead.external_lead_id,
+        "tenant_id": str(lead.tenant_id),
+        "name": lead.name,
+        "company": lead.company,
+        "email": lead.email,
+        "message": lead.message,
+        "source_metadata": lead.source_metadata,
+        "notes": note_contents,
+        "correlation_id": correlation_id,
+    }
 
 
 async def process_legacy_lead_forward(
@@ -17,84 +56,187 @@ async def process_legacy_lead_forward(
     tenant_id: UUID,
     raw_payload: dict[str, Any],
     correlation_id: str | None = None,
+    *,
+    dispatch_immediately: bool = False,
+    http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Parse an inbound webhook payload, persist the lead, and forward to the CRM."""
-    external_lead_id = str(raw_payload.get("external_lead_id", "")).strip()
-    email = str(raw_payload.get("email", "")).strip()
-    if not external_lead_id or not email:
-        raise ValueError("Payload must include external_lead_id and email")
+    """Safely parse, persist under tenant RLS + outbox, and optionally async-forward to CRM.
 
-    tenant_result = await session.execute(
-        select(Tenant).where(Tenant.id == tenant_id)
-    )
-    tenant = tenant_result.scalar_one_or_none()
+    Fixes legacy defects:
+    - Enforces SET LOCAL app.current_tenant_id and tenant_id scoping (no cross-tenant lookup).
+    - Uses atomic INSERT ... ON CONFLICT DO NOTHING (no check-then-insert race).
+    - Eager-loads Lead.notes via selectinload before commit (prevents MissingGreenlet).
+    - Persists durable CRM_DELIVERY OutboxEvent atomically with deterministic X-Delivery-ID.
+    - Uses non-blocking httpx.AsyncClient instead of synchronous requests.post.
+    - Never reports forwarded=True when CRM delivery fails or is only queued.
+    """
+    payload = normalize_legacy_payload(raw_payload)
+    payload_hash = compute_payload_hash(payload.canonical_dict())
+    corr = (correlation_id or "").strip() or str(uuid.uuid4())
+
+    if not session.in_transaction():
+        await session.begin()
+
+    await set_tenant_context(session, tenant_id)
+
+    tenant = (
+        await session.execute(select(Tenant).where(Tenant.id == tenant_id))
+    ).scalar_one_or_none()
     if tenant is None:
         raise ValueError(f"Unknown tenant: {tenant_id}")
 
     target_crm_url = tenant.crm_webhook_url or settings.MOCK_CRM_URL
 
-    existing_result = await session.execute(
-        select(Lead).where(Lead.external_lead_id == external_lead_id)
-    )
-    lead = existing_result.scalar_one_or_none()
-
-    if lead is None:
-        lead = Lead(
+    insert_stmt = (
+        pg_insert(Lead)
+        .values(
             tenant_id=tenant_id,
-            external_lead_id=external_lead_id,
-            name=str(raw_payload.get("name", "")).strip(),
-            company=str(raw_payload.get("company", "")).strip(),
-            email=email,
-            message=str(raw_payload.get("message", "")).strip(),
+            external_lead_id=payload.external_lead_id,
+            payload_hash=payload_hash,
+            name=payload.name,
+            company=payload.company,
+            email=payload.email,
+            message=payload.message,
+            source_metadata=payload.source_metadata,
+            correlation_id=corr,
             status="INGESTED",
         )
-        session.add(lead)
-    else:
-        lead.name = str(raw_payload.get("name", lead.name)).strip()
-        lead.company = str(raw_payload.get("company", lead.company)).strip()
-        lead.email = email
-        lead.message = str(raw_payload.get("message", lead.message)).strip()
+        .on_conflict_do_nothing(constraint="uq_leads_tenant_external_id")
+        .returning(Lead.id)
+    )
+    inserted_id = (await session.execute(insert_stmt)).scalar_one_or_none()
 
-    await session.flush()
-    lead_id_str = str(lead.id)
+    lead = (
+        await session.execute(
+            select(Lead)
+            .options(selectinload(Lead.notes))
+            .where(
+                Lead.tenant_id == tenant_id,
+                Lead.external_lead_id == payload.external_lead_id,
+            )
+        )
+    ).scalar_one()
+
+    if inserted_id is None and lead.payload_hash and lead.payload_hash != payload_hash:
+        raise ValueError("Conflicting payload for existing external_lead_id")
+
+    note_contents = [note.content for note in lead.notes]
+    delivery_id = f"dlv_{tenant_id}_{lead.id}"
+    outbound_payload = build_legacy_crm_payload(
+        lead=lead,
+        note_contents=note_contents,
+        correlation_id=corr,
+    )
+
+    outbox_stmt = (
+        pg_insert(OutboxEvent)
+        .values(
+            tenant_id=tenant_id,
+            lead_id=lead.id,
+            delivery_id=delivery_id,
+            event_type="CRM_DELIVERY",
+            target_url=target_crm_url,
+            payload=outbound_payload,
+            correlation_id=corr,
+            status="DISPATCH_PENDING",
+        )
+        .on_conflict_do_nothing(index_elements=["delivery_id"])
+    )
+    await session.execute(outbox_stmt)
     await session.commit()
 
-    note_entries = [note.content for note in lead.notes]
-    outbound_payload = {
-        "lead_id": lead_id_str,
-        "external_lead_id": external_lead_id,
-        "tenant_id": str(tenant_id),
-        "name": raw_payload.get("name", ""),
-        "company": raw_payload.get("company", ""),
-        "email": email,
-        "message": raw_payload.get("message", ""),
-        "notes": note_entries,
-    }
+    lead_id_str = str(lead.id)
 
-    headers = {"Content-Type": "application/json"}
-    if correlation_id:
-        headers["X-Correlation-ID"] = correlation_id
+    if not dispatch_immediately:
+        logger.info(
+            "legacy_processor.outbox_queued tenant_id=%s lead_id=%s delivery_id=%s correlation_id=%s",
+            tenant_id,
+            lead_id_str,
+            delivery_id,
+            corr,
+        )
+        return {
+            "lead_id": lead_id_str,
+            "external_lead_id": payload.external_lead_id,
+            "delivery_id": delivery_id,
+            "queued": True,
+            "forwarded": False,
+            "crm_response": None,
+        }
+
+    headers = {
+        "Content-Type": "application/json",
+        "X-Delivery-ID": delivery_id,
+        "X-Correlation-ID": corr,
+    }
+    timeout = httpx.Timeout(settings.CRM_HTTP_TIMEOUT_SECONDS)
 
     crm_response: dict[str, Any] | None = None
+    forwarded = False
+    error_detail: str | None = None
+
     try:
-        response = requests.post(
-            target_crm_url,
-            json=outbound_payload,
-            headers=headers,
-            timeout=5,
-        )
+        if http_client is not None:
+            response = await http_client.post(
+                target_crm_url, json=outbound_payload, headers=headers, timeout=timeout
+            )
+        else:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    target_crm_url, json=outbound_payload, headers=headers
+                )
         response.raise_for_status()
         crm_response = response.json()
-    except Exception as exc:
+        forwarded = True
+    except (httpx.HTTPError, ValueError) as exc:
+        error_detail = type(exc).__name__
         logger.warning(
-            "CRM forward request failed for external_lead_id=%s: %s",
-            external_lead_id,
-            exc,
+            "legacy_processor.crm_forward_failed tenant_id=%s lead_id=%s delivery_id=%s correlation_id=%s error_type=%s",
+            tenant_id,
+            lead_id_str,
+            delivery_id,
+            corr,
+            error_detail,
         )
+
+    now = datetime.now(timezone.utc)
+    async with session.begin():
+        await set_tenant_context(session, tenant_id)
+        if forwarded:
+            await session.execute(
+                update(OutboxEvent)
+                .where(OutboxEvent.delivery_id == delivery_id)
+                .values(
+                    status="DISPATCHED",
+                    attempts=OutboxEvent.attempts + 1,
+                    last_http_status=200,
+                    last_error=None,
+                    dispatched_at=now,
+                    updated_at=now,
+                )
+            )
+            await session.execute(
+                update(Lead)
+                .where(Lead.id == lead.id)
+                .values(status="DISPATCHED", updated_at=now)
+            )
+        else:
+            await session.execute(
+                update(OutboxEvent)
+                .where(OutboxEvent.delivery_id == delivery_id)
+                .values(
+                    status="DISPATCH_PENDING",
+                    attempts=OutboxEvent.attempts + 1,
+                    last_error=error_detail,
+                    updated_at=now,
+                )
+            )
 
     return {
         "lead_id": lead_id_str,
-        "external_lead_id": external_lead_id,
-        "forwarded": True,
+        "external_lead_id": payload.external_lead_id,
+        "delivery_id": delivery_id,
+        "queued": True,
+        "forwarded": forwarded,
         "crm_response": crm_response,
     }

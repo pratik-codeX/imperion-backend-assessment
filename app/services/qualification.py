@@ -357,6 +357,7 @@ async def qualify_lead_for_tenant(
                 tenant_id=tenant_id,
                 lead_id=lead_id,
                 delivery_id=crm_delivery_id,
+                event_type="CRM_DELIVERY",
                 target_url=target_crm_url,
                 payload=crm_payload,
                 correlation_id=correlation_id,

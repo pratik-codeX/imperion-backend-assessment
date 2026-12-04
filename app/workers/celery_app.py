@@ -40,6 +40,12 @@ def create_celery_app(app_settings: Settings | None = None) -> Celery:
         timezone="UTC",
         enable_utc=True,
         task_track_started=True,
+        beat_schedule={
+            "reconcile-outbox-periodic": {
+                "task": "app.workers.tasks.reconcile_outbox",
+                "schedule": cfg.OUTBOX_BEAT_INTERVAL_SECONDS,
+            }
+        },
     )
     return celery
 

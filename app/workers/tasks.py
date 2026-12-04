@@ -8,6 +8,7 @@ from app.config import settings
 from app.database import worker_session_factory
 from app.schemas.qualification import TransientLLMError
 from app.services.llm_client import compute_backoff_delay
+from app.services.outbox_relay import relay_outbox_for_all_tenants
 from app.services.qualification import qualify_lead_for_tenant
 from app.workers.celery_app import celery_app
 
@@ -102,3 +103,25 @@ def qualify_lead(
         "tier": outcome.tier,
         "crm_outbox_id": str(outcome.crm_outbox_id) if outcome.crm_outbox_id else None,
     }
+
+
+@celery_app.task(
+    name="app.workers.tasks.reconcile_outbox",
+    bind=True,
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def reconcile_outbox(self: Task) -> dict[str, int]:
+    """Periodic Celery Beat task claiming pending/stale outbox events and publishing them."""
+    worker_id = f"beat-relay-{getattr(self.request, 'id', '') or 'manual'}"
+
+    async def _run() -> dict[str, int]:
+        async with worker_session_factory() as session_factory:
+            return await relay_outbox_for_all_tenants(
+                session_factory=session_factory,
+                send_task_fn=celery_app.send_task,
+                worker_id=worker_id,
+                app_settings=settings,
+            )
+
+    return asyncio.run(_run())

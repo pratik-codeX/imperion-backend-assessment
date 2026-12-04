@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     CELERY_TASK_TIME_LIMIT: int = 60
     CELERY_VISIBILITY_TIMEOUT: int = 300
     CELERY_TASK_DEFAULT_QUEUE: str = "imperion_default"
+    OUTBOX_LOCK_LEASE_SECONDS: int = 90
+    OUTBOX_RECONCILE_SLA_SECONDS: int = 30
+    OUTBOX_BEAT_INTERVAL_SECONDS: float = 5.0
+    OUTBOX_RELAY_BATCH_SIZE: int = 50
     MOCK_LLM_URL: str = "http://mock_services:8001/mock-llm/qualify"
     MOCK_CRM_URL: str = "http://mock_services:8001/mock-crm/leads"
     OPENAI_API_KEY: str | None = None
@@ -47,6 +51,10 @@ class Settings(BaseSettings):
         if self.CELERY_VISIBILITY_TIMEOUT <= self.CELERY_TASK_TIME_LIMIT:
             raise ValueError(
                 "CELERY_VISIBILITY_TIMEOUT must be greater than CELERY_TASK_TIME_LIMIT"
+            )
+        if self.OUTBOX_LOCK_LEASE_SECONDS <= self.CELERY_TASK_TIME_LIMIT:
+            raise ValueError(
+                "OUTBOX_LOCK_LEASE_SECONDS must be greater than CELERY_TASK_TIME_LIMIT"
             )
         return self
 

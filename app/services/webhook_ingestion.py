@@ -91,6 +91,7 @@ async def ingest_webhook_lead(
                 tenant_id=tenant.id,
                 lead_id=lead_id,
                 delivery_id=f"qualify:{tenant.id}:{lead_id}",
+                event_type="LEAD_QUALIFICATION_REQUESTED",
                 target_url=settings.MOCK_LLM_URL,
                 payload={
                     "event_type": "LEAD_QUALIFICATION_REQUESTED",

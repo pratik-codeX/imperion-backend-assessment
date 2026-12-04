@@ -203,8 +203,12 @@ class OutboxEvent(Base):
             ondelete="CASCADE",
         ),
         CheckConstraint(
-            "status IN ('DISPATCH_PENDING', 'DISPATCHED', 'DISPATCH_FAILED')",
+            "status IN ('DISPATCH_PENDING', 'ENQUEUED', 'DISPATCHED', 'DISPATCH_FAILED')",
             name="ck_outbox_events_status",
+        ),
+        CheckConstraint(
+            "event_type IN ('LEAD_QUALIFICATION_REQUESTED', 'CRM_DELIVERY')",
+            name="ck_outbox_events_event_type",
         ),
         Index(
             "ix_outbox_events_tenant_status_retry",
@@ -230,9 +234,19 @@ class OutboxEvent(Base):
     delivery_id: Mapped[str] = mapped_column(
         String(128), nullable=False, unique=True
     )
+    event_type: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="CRM_DELIVERY",
+        server_default="CRM_DELIVERY",
+    )
     target_url: Mapped[str] = mapped_column(String(500), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     correlation_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    celery_task_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     status: Mapped[str] = mapped_column(
         String(32),
         nullable=False,

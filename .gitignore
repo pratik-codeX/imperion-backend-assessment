@@ -45,3 +45,44 @@ celerybeat-schedule*
 .idea/
 .DS_Store
 Thumbs.db
+
+
+cat >> .gitignore <<'EOF'
+
+# Python environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python cache and test output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# IDE and editor
+.idea/
+.vscode/
+
+# Node dependencies
+node_modules/
+
+# Build output
+build/
+dist/
+*.egg-info/
+
+# Logs and temporary files
+*.log
+.DS_Store
+
+# Local documentation excluded from this repository
+*.md
+EOF

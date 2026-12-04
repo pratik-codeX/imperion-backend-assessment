@@ -54,5 +54,21 @@ services:
       mock_services:
         condition: service_healthy
 
+  celery_worker:
+    build:
+      context: .
+    command: celery -A app.workers.celery_app:celery_app worker --loglevel=info --concurrency=2
+    env_file:
+      - .env
+    volumes:
+      - .:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mock_services:
+        condition: service_healthy
+
 volumes:
   postgres_data:

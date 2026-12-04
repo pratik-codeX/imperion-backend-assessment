@@ -1,5 +1,6 @@
 import re
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -18,9 +19,39 @@ class Settings(BaseSettings):
     APP_DB_USER: str = "app_user"
     APP_DB_PASSWORD: str = ""
     REDIS_URL: str = "redis://redis:6379/0"
+    CELERY_BROKER_URL: str = ""
+    CELERY_RESULT_BACKEND: str = ""
+    CELERY_TASK_SOFT_TIME_LIMIT: int = 45
+    CELERY_TASK_TIME_LIMIT: int = 60
+    CELERY_VISIBILITY_TIMEOUT: int = 300
+    CELERY_TASK_DEFAULT_QUEUE: str = "imperion_default"
     MOCK_LLM_URL: str = "http://mock_services:8001/mock-llm/qualify"
     MOCK_CRM_URL: str = "http://mock_services:8001/mock-crm/leads"
     OPENAI_API_KEY: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_celery_limits(self) -> "Settings":
+        if self.CELERY_TASK_SOFT_TIME_LIMIT <= 0:
+            raise ValueError("CELERY_TASK_SOFT_TIME_LIMIT must be positive")
+        if self.CELERY_TASK_TIME_LIMIT <= self.CELERY_TASK_SOFT_TIME_LIMIT:
+            raise ValueError(
+                "CELERY_TASK_TIME_LIMIT must be greater than CELERY_TASK_SOFT_TIME_LIMIT"
+            )
+        if self.CELERY_VISIBILITY_TIMEOUT <= self.CELERY_TASK_TIME_LIMIT:
+            raise ValueError(
+                "CELERY_VISIBILITY_TIMEOUT must be greater than CELERY_TASK_TIME_LIMIT"
+            )
+        return self
+
+    @property
+    def effective_celery_broker_url(self) -> str:
+        """Return configured Celery broker URL, falling back to REDIS_URL."""
+        return self.CELERY_BROKER_URL.strip() or self.REDIS_URL
+
+    @property
+    def effective_celery_result_backend(self) -> str:
+        """Return configured Celery result backend URL, falling back to REDIS_URL."""
+        return self.CELERY_RESULT_BACKEND.strip() or self.REDIS_URL
 
     def resolve_app_db_credentials(self) -> tuple[str, str]:
         """Resolve runtime PostgreSQL role and password from settings/DATABASE_URL without hardcoding."""

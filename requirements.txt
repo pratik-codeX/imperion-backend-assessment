@@ -1,4 +1,5 @@
 fastapi
+opentelemetry-api>=1.44.0,<1.46.0
 uvicorn[standard]
 sqlalchemy[asyncio]
 asyncpg

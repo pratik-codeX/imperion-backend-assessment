@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import NullPool
 
 from app.config import settings
 
@@ -111,3 +112,19 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
     """FastAPI dependency yielding a transaction-scoped AsyncSession (no tenant context)."""
     async with db_transaction() as session:
         yield session
+
+
+@asynccontextmanager
+async def worker_session_factory(
+    database_url: str | None = None,
+) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """Create a NullPool engine and sessionmaker scoped to a single worker event loop."""
+    url = database_url or settings.DATABASE_URL
+    if not url:
+        raise RuntimeError("DATABASE_URL must be configured")
+    engine = create_async_engine(url, poolclass=NullPool, pool_pre_ping=True)
+    factory = build_sessionmaker(engine)
+    try:
+        yield factory
+    finally:
+        await engine.dispose()

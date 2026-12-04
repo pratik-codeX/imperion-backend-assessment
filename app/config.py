@@ -28,6 +28,13 @@ class Settings(BaseSettings):
     MOCK_LLM_URL: str = "http://mock_services:8001/mock-llm/qualify"
     MOCK_CRM_URL: str = "http://mock_services:8001/mock-crm/leads"
     OPENAI_API_KEY: str | None = None
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    OPENAI_MODEL: str = "gpt-4o-mini"
+    LLM_HTTP_TIMEOUT_SECONDS: float = 10.0
+    LLM_MAX_SELF_CORRECTION_ATTEMPTS: int = 2
+    LLM_MAX_TRANSIENT_RETRIES: int = 5
+    LLM_RETRY_BASE_DELAY_SECONDS: float = 1.0
+    DLQ_REDIS_KEY: str = "dlq:qualification"
 
     @model_validator(mode="after")
     def _validate_celery_limits(self) -> "Settings":

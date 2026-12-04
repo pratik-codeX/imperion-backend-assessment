@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     LLM_MAX_TRANSIENT_RETRIES: int = 5
     LLM_RETRY_BASE_DELAY_SECONDS: float = 1.0
     DLQ_REDIS_KEY: str = "dlq:qualification"
+    CRM_HTTP_TIMEOUT_SECONDS: float = 10.0
+    CRM_RETRY_BASE_DELAY_SECONDS: float = 1.0
+    CRM_DLQ_REDIS_KEY: str = "dlq:crm_delivery"
 
     @model_validator(mode="after")
     def _validate_celery_limits(self) -> "Settings":
@@ -55,6 +58,10 @@ class Settings(BaseSettings):
         if self.OUTBOX_LOCK_LEASE_SECONDS <= self.CELERY_TASK_TIME_LIMIT:
             raise ValueError(
                 "OUTBOX_LOCK_LEASE_SECONDS must be greater than CELERY_TASK_TIME_LIMIT"
+            )
+        if self.OUTBOX_LOCK_LEASE_SECONDS <= self.CRM_HTTP_TIMEOUT_SECONDS:
+            raise ValueError(
+                "OUTBOX_LOCK_LEASE_SECONDS must be greater than CRM_HTTP_TIMEOUT_SECONDS"
             )
         return self
 

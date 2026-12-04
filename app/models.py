@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -40,6 +41,7 @@ class Tenant(Base):
 class Lead(Base):
     __tablename__ = "leads"
     __table_args__ = (
+        UniqueConstraint("id", "tenant_id", name="uq_leads_id_tenant_id"),
         UniqueConstraint(
             "tenant_id", "external_lead_id", name="uq_leads_tenant_external_id"
         ),
@@ -111,7 +113,15 @@ class Lead(Base):
 
 class LeadNote(Base):
     __tablename__ = "lead_notes"
-    __table_args__ = (Index("ix_lead_notes_tenant_id", "tenant_id"),)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["lead_id", "tenant_id"],
+            ["leads.id", "leads.tenant_id"],
+            name="fk_lead_notes_lead_tenant",
+            ondelete="CASCADE",
+        ),
+        Index("ix_lead_notes_tenant_id", "tenant_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -123,7 +133,6 @@ class LeadNote(Base):
     )
     lead_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("leads.id", ondelete="CASCADE"),
         nullable=False,
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
@@ -137,6 +146,12 @@ class LeadNote(Base):
 class QualificationResult(Base):
     __tablename__ = "qualification_results"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["lead_id", "tenant_id"],
+            ["leads.id", "leads.tenant_id"],
+            name="fk_qualification_results_lead_tenant",
+            ondelete="CASCADE",
+        ),
         CheckConstraint(
             "score >= 0 AND score <= 100",
             name="ck_qualification_results_score_range",
@@ -158,7 +173,6 @@ class QualificationResult(Base):
     )
     lead_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("leads.id", ondelete="CASCADE"),
         nullable=False,
         unique=True,
     )
@@ -182,6 +196,12 @@ class QualificationResult(Base):
 class OutboxEvent(Base):
     __tablename__ = "outbox_events"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["lead_id", "tenant_id"],
+            ["leads.id", "leads.tenant_id"],
+            name="fk_outbox_events_lead_tenant",
+            ondelete="CASCADE",
+        ),
         CheckConstraint(
             "status IN ('DISPATCH_PENDING', 'DISPATCHED', 'DISPATCH_FAILED')",
             name="ck_outbox_events_status",
@@ -205,7 +225,6 @@ class OutboxEvent(Base):
     )
     lead_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("leads.id", ondelete="CASCADE"),
         nullable=False,
     )
     delivery_id: Mapped[str] = mapped_column(

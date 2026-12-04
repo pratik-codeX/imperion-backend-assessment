@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import DBAPIError, ProgrammingError
+from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 
 from app.config import Settings
 from app.database import (
@@ -305,8 +305,8 @@ async def test_rls_tenant_isolation_and_missing_context_and_pool_reuse(pg_engine
             ).scalar_one_or_none()
             assert cross_lead is None
 
-        # 2. Tenant A cannot insert a row claiming Tenant B's tenant_id
-        with pytest.raises(DBAPIError):
+        # 2. Tenant A cannot insert a row claiming Tenant B's tenant_id (RLS WITH CHECK -> 42501)
+        with pytest.raises(DBAPIError) as exc_info:
             async with tenant_transaction(tenant_a_id, app_factory) as session:
                 session.add(
                     Lead(
@@ -318,16 +318,43 @@ async def test_rls_tenant_isolation_and_missing_context_and_pool_reuse(pg_engine
                         message="Attempt",
                     )
                 )
+        assert getattr(exc_info.value.orig, "sqlstate", None) == "42501"
 
-        # 3. Queries WITHOUT tenant context on the SAME pooled connection (pool_size=1) return 0 rows
+        # 3. Tenant A cannot update Tenant B's lead (RLS USING hides row -> rowcount == 0)
+        async with tenant_transaction(tenant_a_id, app_factory) as session:
+            upd_res = await session.execute(
+                update(Lead).where(Lead.id == lead_b_id).values(name="Tampered")
+            )
+            assert upd_res.rowcount == 0
+
+        async with admin_factory() as session:
+            async with session.begin():
+                bob_name = (
+                    await session.execute(
+                        select(Lead.name).where(Lead.id == lead_b_id)
+                    )
+                ).scalar_one()
+                assert bob_name == "Bob"
+
+        # 4. Tenant A cannot reassign its own lead's tenant_id to Tenant B (RLS WITH CHECK -> 42501)
+        with pytest.raises(DBAPIError) as exc_info:
+            async with tenant_transaction(tenant_a_id, app_factory) as session:
+                await session.execute(
+                    update(Lead)
+                    .where(Lead.id == lead_a_id)
+                    .values(tenant_id=tenant_b_id)
+                )
+        assert getattr(exc_info.value.orig, "sqlstate", None) == "42501"
+
+        # 5. Queries WITHOUT tenant context on the SAME pooled connection (pool_size=1) return 0 rows
         async with db_transaction(app_factory) as session:
             assert (await session.execute(select(Lead))).scalars().all() == []
             assert (await session.execute(select(LeadNote))).scalars().all() == []
             assert (await session.execute(select(QualificationResult))).scalars().all() == []
             assert (await session.execute(select(OutboxEvent))).scalars().all() == []
 
-        # 4. Inserts WITHOUT tenant context are blocked by RLS
-        with pytest.raises(DBAPIError):
+        # 6. Inserts WITHOUT tenant context are blocked by RLS (42501)
+        with pytest.raises(DBAPIError) as exc_info:
             async with db_transaction(app_factory) as session:
                 session.add(
                     Lead(
@@ -339,11 +366,168 @@ async def test_rls_tenant_isolation_and_missing_context_and_pool_reuse(pg_engine
                         message="Attempt",
                     )
                 )
+        assert getattr(exc_info.value.orig, "sqlstate", None) == "42501"
 
-        # 5. Reusing the single pooled connection for Tenant B sees ONLY Tenant B
+        # 7. Reusing the single pooled connection for Tenant B sees ONLY Tenant B
         async with tenant_transaction(tenant_b_id, app_factory) as session:
             leads_b = (await session.execute(select(Lead))).scalars().all()
             assert [l.id for l in leads_b] == [lead_b_id]
+    finally:
+        async with admin_factory() as session:
+            async with session.begin():
+                await session.execute(
+                    text("DELETE FROM tenants WHERE id IN (:a, :b)"),
+                    {"a": tenant_a_id, "b": tenant_b_id},
+                )
+
+
+@pytest.mark.asyncio
+async def test_composite_fk_prevents_cross_tenant_child_references(pg_engines) -> None:
+    admin_engine, app_engine = pg_engines
+    admin_factory = build_sessionmaker(admin_engine)
+    app_factory = build_sessionmaker(app_engine)
+
+    tenant_a_id = uuid.uuid4()
+    tenant_b_id = uuid.uuid4()
+    suffix = uuid.uuid4().hex[:8]
+
+    async with admin_factory() as session:
+        async with session.begin():
+            session.add_all(
+                [
+                    Tenant(
+                        id=tenant_a_id,
+                        slug=f"fk-a-{suffix}",
+                        name="FK Tenant A",
+                        webhook_secret="secret-fk-a",
+                    ),
+                    Tenant(
+                        id=tenant_b_id,
+                        slug=f"fk-b-{suffix}",
+                        name="FK Tenant B",
+                        webhook_secret="secret-fk-b",
+                    ),
+                ]
+            )
+
+    try:
+        lead_a_id = uuid.uuid4()
+        lead_b_id = uuid.uuid4()
+        note_a_id = uuid.uuid4()
+        qual_a_id = uuid.uuid4()
+        outbox_a_id = uuid.uuid4()
+
+        async with tenant_transaction(tenant_a_id, app_factory) as session:
+            session.add(
+                Lead(
+                    id=lead_a_id,
+                    tenant_id=tenant_a_id,
+                    external_lead_id=f"fk-lead-a-{suffix}",
+                    name="Alice FK",
+                    company="Alpha",
+                    email="alice.fk@alpha.example",
+                    message="Hello",
+                )
+            )
+            await session.flush()
+            session.add(
+                LeadNote(
+                    id=note_a_id,
+                    tenant_id=tenant_a_id,
+                    lead_id=lead_a_id,
+                    content="Valid same-tenant note",
+                )
+            )
+            session.add(
+                QualificationResult(
+                    id=qual_a_id,
+                    tenant_id=tenant_a_id,
+                    lead_id=lead_a_id,
+                    score=90,
+                    tier="HOT",
+                    intent_category="demo",
+                    reasoning="Same tenant valid",
+                )
+            )
+            session.add(
+                OutboxEvent(
+                    id=outbox_a_id,
+                    tenant_id=tenant_a_id,
+                    lead_id=lead_a_id,
+                    delivery_id=f"dlv_fk_{tenant_a_id}_{lead_a_id}",
+                    target_url="http://mock_services:8001/mock-crm/leads",
+                    payload={"lead_id": str(lead_a_id)},
+                )
+            )
+
+        async with tenant_transaction(tenant_b_id, app_factory) as session:
+            session.add(
+                Lead(
+                    id=lead_b_id,
+                    tenant_id=tenant_b_id,
+                    external_lead_id=f"fk-lead-b-{suffix}",
+                    name="Bob FK",
+                    company="Beta",
+                    email="bob.fk@beta.example",
+                    message="Hi",
+                )
+            )
+
+        # 1. Tenant A cannot insert LeadNote with tenant_id=A referencing Tenant B's lead_id (FK -> 23503)
+        with pytest.raises(IntegrityError) as exc_info:
+            async with tenant_transaction(tenant_a_id, app_factory) as session:
+                session.add(
+                    LeadNote(
+                        tenant_id=tenant_a_id,
+                        lead_id=lead_b_id,
+                        content="Cross-tenant note",
+                    )
+                )
+        assert getattr(exc_info.value.orig, "sqlstate", None) == "23503"
+
+        # 2. Tenant A cannot insert QualificationResult referencing Tenant B's lead_id (FK -> 23503)
+        with pytest.raises(IntegrityError) as exc_info:
+            async with tenant_transaction(tenant_a_id, app_factory) as session:
+                session.add(
+                    QualificationResult(
+                        tenant_id=tenant_a_id,
+                        lead_id=lead_b_id,
+                        score=75,
+                        tier="WARM",
+                        intent_category="hijack",
+                        reasoning="Cross-tenant qualification",
+                    )
+                )
+        assert getattr(exc_info.value.orig, "sqlstate", None) == "23503"
+
+        # 3. Tenant A cannot insert OutboxEvent referencing Tenant B's lead_id (FK -> 23503)
+        with pytest.raises(IntegrityError) as exc_info:
+            async with tenant_transaction(tenant_a_id, app_factory) as session:
+                session.add(
+                    OutboxEvent(
+                        tenant_id=tenant_a_id,
+                        lead_id=lead_b_id,
+                        delivery_id=f"dlv_cross_{tenant_a_id}_{lead_b_id}",
+                        target_url="http://mock_services:8001/mock-crm/leads",
+                        payload={"lead_id": str(lead_b_id)},
+                    )
+                )
+        assert getattr(exc_info.value.orig, "sqlstate", None) == "23503"
+
+        # 4. Tenant A cannot update existing child records to reference Tenant B's lead_id (FK -> 23503)
+        for model_cls, child_id in (
+            (LeadNote, note_a_id),
+            (QualificationResult, qual_a_id),
+            (OutboxEvent, outbox_a_id),
+        ):
+            with pytest.raises(IntegrityError) as exc_info:
+                async with tenant_transaction(tenant_a_id, app_factory) as session:
+                    await session.execute(
+                        update(model_cls)
+                        .where(model_cls.id == child_id)
+                        .values(lead_id=lead_b_id)
+                    )
+            assert getattr(exc_info.value.orig, "sqlstate", None) == "23503"
     finally:
         async with admin_factory() as session:
             async with session.begin():

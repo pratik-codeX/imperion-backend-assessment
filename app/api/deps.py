@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
+from app.core.logging import get_current_correlation_id, log_event
 from app.core.security import verify_api_request_signature
 from app.database import db_transaction, get_session_factory
 from app.models import Tenant
@@ -44,7 +45,12 @@ async def get_authenticated_tenant(
         tolerance_seconds=settings.API_HMAC_TOLERANCE_SECONDS,
     )
     if not is_valid or tenant is None:
-        logger.warning("api.tenant_auth_failed")
+        log_event(
+            logger,
+            logging.WARNING,
+            "api.tenant_auth_failed",
+            correlation_id=get_current_correlation_id(),
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing tenant authentication",

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.config import Settings, settings
+from app.core.logging import log_event
 from app.database import tenant_transaction
 from app.models import Lead, OutboxEvent, QualificationResult, Tenant
 from app.schemas.qualification import (
@@ -152,11 +153,14 @@ async def record_qualification_permanent_failure(
         },
     )
     logger.error(
-        "qualification.failed_permanent tenant_id=%s lead_id=%s correlation_id=%s error_type=%s",
-        tenant_id,
-        lead_id,
-        correlation_id,
-        error_type,
+        "qualification.failed_permanent",
+        extra={
+            "event": "qualification.failed_permanent",
+            "correlation_id": correlation_id,
+            "tenant_id": str(tenant_id),
+            "lead_id": str(lead_id),
+            "extra_fields": {"error_type": error_type, "attempts": attempts},
+        },
     )
 
 
@@ -195,11 +199,13 @@ async def qualify_lead_for_tenant(
         ).scalar_one_or_none()
 
         if lead is None:
-            logger.warning(
-                "qualification.lead_not_found tenant_id=%s lead_id=%s correlation_id=%s",
-                tenant_id,
-                lead_id,
-                correlation_id,
+            log_event(
+                logger,
+                logging.WARNING,
+                "qualification.lead_not_found",
+                correlation_id=correlation_id,
+                tenant_id=tenant_id,
+                lead_id=lead_id,
             )
             return QualificationOutcome(
                 lead_id=lead_id,
@@ -224,12 +230,14 @@ async def qualify_lead_for_tenant(
                 )
                 .values(status="DISPATCHED", dispatched_at=now, locked_at=None, locked_by=None)
             )
-            logger.info(
-                "qualification.skipped_duplicate tenant_id=%s lead_id=%s correlation_id=%s status=%s",
-                tenant_id,
-                lead_id,
-                correlation_id,
-                lead.status,
+            log_event(
+                logger,
+                logging.INFO,
+                "qualification.skipped_duplicate",
+                correlation_id=correlation_id,
+                tenant_id=tenant_id,
+                lead_id=lead_id,
+                status=lead.status,
             )
             return QualificationOutcome(
                 lead_id=lead_id,
@@ -386,13 +394,15 @@ async def qualify_lead_for_tenant(
             )
         )
 
-    logger.info(
-        "qualification.succeeded tenant_id=%s lead_id=%s correlation_id=%s tier=%s score=%d",
-        tenant_id,
-        lead_id,
-        correlation_id,
-        validated.tier,
-        validated.score,
+    log_event(
+        logger,
+        logging.INFO,
+        "qualification.succeeded",
+        correlation_id=correlation_id,
+        tenant_id=tenant_id,
+        lead_id=lead_id,
+        tier=validated.tier,
+        score=validated.score,
     )
     return QualificationOutcome(
         lead_id=lead_id,

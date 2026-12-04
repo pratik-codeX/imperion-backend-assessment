@@ -11,6 +11,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, settings
+from app.core.logging import log_event
 from app.database import tenant_transaction
 from app.models import Lead, OutboxEvent
 from app.services.llm_client import compute_backoff_delay
@@ -279,35 +280,41 @@ async def dispatch_crm_outbox_event(
                 "failed_at": fin_now.isoformat(),
             },
         )
-        logger.error(
-            "crm.dispatch_failed tenant_id=%s lead_id=%s outbox_id=%s delivery_id=%s correlation_id=%s attempts=%d",
-            tenant_id,
-            lead_id,
-            outbox_id,
-            delivery_id,
-            effective_corr,
-            new_attempts,
+        log_event(
+            logger,
+            logging.ERROR,
+            "crm.dispatch_failed",
+            correlation_id=effective_corr,
+            tenant_id=tenant_id,
+            lead_id=lead_id,
+            outbox_id=str(outbox_id),
+            delivery_id=delivery_id,
+            attempts=new_attempts,
         )
     elif new_status == "DISPATCHED":
-        logger.info(
-            "crm.dispatched tenant_id=%s lead_id=%s outbox_id=%s delivery_id=%s correlation_id=%s attempts=%d",
-            tenant_id,
-            lead_id,
-            outbox_id,
-            delivery_id,
-            effective_corr,
-            new_attempts,
+        log_event(
+            logger,
+            logging.INFO,
+            "crm.dispatched",
+            correlation_id=effective_corr,
+            tenant_id=tenant_id,
+            lead_id=lead_id,
+            outbox_id=str(outbox_id),
+            delivery_id=delivery_id,
+            attempts=new_attempts,
         )
     else:
-        logger.warning(
-            "crm.retry_scheduled tenant_id=%s lead_id=%s outbox_id=%s delivery_id=%s correlation_id=%s attempts=%d delay=%.2f",
-            tenant_id,
-            lead_id,
-            outbox_id,
-            delivery_id,
-            effective_corr,
-            new_attempts,
-            retry_delay,
+        log_event(
+            logger,
+            logging.WARNING,
+            "crm.retry_scheduled",
+            correlation_id=effective_corr,
+            tenant_id=tenant_id,
+            lead_id=lead_id,
+            outbox_id=str(outbox_id),
+            delivery_id=delivery_id,
+            attempts=new_attempts,
+            delay=round(retry_delay, 2),
         )
 
     return CRMDispatchOutcome(

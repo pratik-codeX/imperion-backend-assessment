@@ -5,6 +5,7 @@ from uuid import UUID
 from celery import Task
 
 from app.config import settings
+from app.core.logging import log_context, log_event
 from app.database import worker_session_factory
 from app.schemas.qualification import TransientLLMError
 from app.services.crm_dispatcher import dispatch_crm_outbox_event
@@ -26,11 +27,14 @@ def ping(self: Task, correlation_id: str | None = None) -> dict[str, str]:
     """Diagnostic task verifying Celery worker task receipt, execution, and JSON serialization."""
     corr = (correlation_id or "").strip()
     task_id = str(getattr(self.request, "id", "") or "")
-    logger.info(
-        "celery.diagnostic_ping task_id=%s correlation_id=%s",
-        task_id,
-        corr,
-    )
+    with log_context(correlation_id=corr):
+        log_event(
+            logger,
+            logging.INFO,
+            "celery.diagnostic_ping",
+            correlation_id=corr,
+            task_id=task_id,
+        )
     return {
         "status": "pong",
         "task_id": task_id,
@@ -77,20 +81,27 @@ def qualify_lead(
             )
 
     try:
-        outcome = asyncio.run(_run())
+        with log_context(
+            correlation_id=corr,
+            tenant_id=parsed_tenant_id,
+            lead_id=parsed_lead_id,
+        ):
+            outcome = asyncio.run(_run())
     except TransientLLMError as exc:
         if current_retries < settings.LLM_MAX_TRANSIENT_RETRIES:
             countdown = compute_backoff_delay(
                 current_retries,
                 base_delay=settings.LLM_RETRY_BASE_DELAY_SECONDS,
             )
-            logger.warning(
-                "qualification.transient_retry tenant_id=%s lead_id=%s correlation_id=%s retry=%d countdown=%.2f",
-                parsed_tenant_id,
-                parsed_lead_id,
-                corr,
-                current_retries + 1,
-                countdown,
+            log_event(
+                logger,
+                logging.WARNING,
+                "qualification.transient_retry",
+                correlation_id=corr,
+                tenant_id=parsed_tenant_id,
+                lead_id=parsed_lead_id,
+                retry=current_retries + 1,
+                countdown=round(countdown, 2),
             )
             raise self.retry(exc=exc, countdown=countdown)
         raise
@@ -158,7 +169,8 @@ def dispatch_crm_delivery(
                 app_settings=settings,
             )
 
-    outcome = asyncio.run(_run())
+    with log_context(correlation_id=corr, tenant_id=parsed_tenant_id):
+        outcome = asyncio.run(_run())
     if outcome.should_retry:
         raise self.retry(countdown=outcome.retry_delay_seconds)
 

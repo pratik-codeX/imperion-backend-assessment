@@ -1,6 +1,8 @@
 from celery import Celery
+from celery.signals import after_setup_logger, after_setup_task_logger
 
 from app.config import Settings, settings
+from app.core.logging import StructuredJsonFormatter, configure_structured_logging
 
 
 def create_celery_app(app_settings: Settings | None = None) -> Celery:
@@ -51,3 +53,12 @@ def create_celery_app(app_settings: Settings | None = None) -> Celery:
 
 
 celery_app = create_celery_app()
+
+
+@after_setup_logger.connect
+@after_setup_task_logger.connect
+def _configure_celery_json_logging(logger=None, **kwargs) -> None:
+    configure_structured_logging()
+    if logger is not None:
+        for handler in logger.handlers:
+            handler.setFormatter(StructuredJsonFormatter())

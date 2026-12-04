@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
+from app.core.logging import log_event
 from app.core.security import compute_payload_hash
 from app.database import set_tenant_context
 from app.models import Lead, OutboxEvent, Tenant
@@ -148,12 +149,14 @@ async def process_legacy_lead_forward(
     lead_id_str = str(lead.id)
 
     if not dispatch_immediately:
-        logger.info(
-            "legacy_processor.outbox_queued tenant_id=%s lead_id=%s delivery_id=%s correlation_id=%s",
-            tenant_id,
-            lead_id_str,
-            delivery_id,
-            corr,
+        log_event(
+            logger,
+            logging.INFO,
+            "legacy_processor.outbox_queued",
+            correlation_id=corr,
+            tenant_id=tenant_id,
+            lead_id=lead_id_str,
+            delivery_id=delivery_id,
         )
         return {
             "lead_id": lead_id_str,
@@ -190,13 +193,15 @@ async def process_legacy_lead_forward(
         forwarded = True
     except (httpx.HTTPError, ValueError) as exc:
         error_detail = type(exc).__name__
-        logger.warning(
-            "legacy_processor.crm_forward_failed tenant_id=%s lead_id=%s delivery_id=%s correlation_id=%s error_type=%s",
-            tenant_id,
-            lead_id_str,
-            delivery_id,
-            corr,
-            error_detail,
+        log_event(
+            logger,
+            logging.WARNING,
+            "legacy_processor.crm_forward_failed",
+            correlation_id=corr,
+            tenant_id=tenant_id,
+            lead_id=lead_id_str,
+            delivery_id=delivery_id,
+            error_type=error_detail,
         )
 
     now = datetime.now(timezone.utc)

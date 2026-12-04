@@ -10,6 +10,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, settings
+from app.core.logging import log_event
 from app.database import db_transaction, tenant_transaction
 from app.models import OutboxEvent, Tenant
 
@@ -228,23 +229,28 @@ async def relay_outbox_for_all_tenants(
                 )
                 if updated:
                     enqueued_count += 1
-                    logger.info(
-                        "outbox.relayed tenant_id=%s lead_id=%s outbox_id=%s event_type=%s task_id=%s correlation_id=%s",
-                        item.tenant_id,
-                        item.lead_id,
-                        item.outbox_id,
-                        item.event_type,
-                        item.celery_task_id,
-                        item.correlation_id,
+                    log_event(
+                        logger,
+                        logging.INFO,
+                        "outbox.relayed",
+                        correlation_id=item.correlation_id,
+                        tenant_id=item.tenant_id,
+                        lead_id=item.lead_id,
+                        outbox_id=str(item.outbox_id),
+                        event_type=item.event_type,
+                        task_id=item.celery_task_id,
                     )
             except Exception as exc:
                 failed_count += 1
-                logger.warning(
-                    "outbox.relay_publish_failed tenant_id=%s lead_id=%s outbox_id=%s error=%s",
-                    item.tenant_id,
-                    item.lead_id,
-                    item.outbox_id,
-                    type(exc).__name__,
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "outbox.relay_publish_failed",
+                    correlation_id=item.correlation_id,
+                    tenant_id=item.tenant_id,
+                    lead_id=item.lead_id,
+                    outbox_id=str(item.outbox_id),
+                    error_type=type(exc).__name__,
                 )
                 await release_outbox_claim_on_publish_error(
                     outbox_id=item.outbox_id,

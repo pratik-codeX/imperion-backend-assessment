@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
+from app.core.logging import get_current_correlation_id, log_event
 from app.core.security import compute_payload_hash, verify_webhook_signature
 from app.database import db_transaction, tenant_transaction
 from app.models import Lead, OutboxEvent, Tenant
@@ -41,7 +42,12 @@ async def authenticate_webhook_tenant(
 
     secret = tenant.webhook_secret if tenant is not None else None
     if not verify_webhook_signature(raw_body, secret, signature_header) or tenant is None:
-        logger.warning("webhook.auth_failed")
+        log_event(
+            logger,
+            logging.WARNING,
+            "webhook.auth_failed",
+            correlation_id=get_current_correlation_id(),
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing webhook signature",
@@ -105,11 +111,13 @@ async def ingest_webhook_lead(
             session.add(outbox_intent)
             await session.flush()
 
-            logger.info(
-                "webhook.lead_ingested tenant_id=%s lead_id=%s correlation_id=%s",
-                tenant.id,
-                lead_id,
-                correlation_id,
+            log_event(
+                logger,
+                logging.INFO,
+                "webhook.lead_ingested",
+                correlation_id=correlation_id,
+                tenant_id=tenant.id,
+                lead_id=lead_id,
             )
             return IngestionResult(
                 lead_id=lead_id,
@@ -135,11 +143,13 @@ async def ingest_webhook_lead(
                     existing_by_key.external_lead_id != payload.external_lead_id
                     or existing_by_key.payload_hash != payload_hash
                 ):
-                    logger.warning(
-                        "webhook.idempotency_conflict tenant_id=%s lead_id=%s correlation_id=%s",
-                        tenant.id,
-                        existing_by_key.id,
-                        correlation_id,
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "webhook.idempotency_conflict",
+                        correlation_id=correlation_id,
+                        tenant_id=tenant.id,
+                        lead_id=existing_by_key.id,
                     )
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
@@ -162,11 +172,13 @@ async def ingest_webhook_lead(
                     detail="Conflicting lead ingestion state",
                 )
             if existing_by_ext.payload_hash != payload_hash:
-                logger.warning(
-                    "webhook.payload_conflict tenant_id=%s lead_id=%s correlation_id=%s",
-                    tenant.id,
-                    existing_by_ext.id,
-                    correlation_id,
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "webhook.payload_conflict",
+                    correlation_id=correlation_id,
+                    tenant_id=tenant.id,
+                    lead_id=existing_by_ext.id,
                 )
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
@@ -174,11 +186,13 @@ async def ingest_webhook_lead(
                 )
             existing = existing_by_ext
 
-        logger.info(
-            "webhook.lead_duplicate tenant_id=%s lead_id=%s correlation_id=%s",
-            tenant.id,
-            existing.id,
-            correlation_id,
+        log_event(
+            logger,
+            logging.INFO,
+            "webhook.lead_duplicate",
+            correlation_id=correlation_id,
+            tenant_id=tenant.id,
+            lead_id=existing.id,
         )
         return IngestionResult(
             lead_id=existing.id,

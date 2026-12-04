@@ -35,6 +35,36 @@ async def receive_lead_webhook(
         session_factory=session_factory,
     )
 
+    normalized_idempotency_key = (
+        x_idempotency_key.strip() if x_idempotency_key is not None else None
+    )
+    if normalized_idempotency_key == "":
+        normalized_idempotency_key = None
+    if normalized_idempotency_key is not None and len(normalized_idempotency_key) > 255:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=[
+                {
+                    "loc": ["header", "X-Idempotency-Key"],
+                    "msg": "Header value must be at most 255 characters",
+                    "type": "string_too_long",
+                }
+            ],
+        )
+
+    normalized_correlation_id = (x_correlation_id or "").strip()
+    if len(normalized_correlation_id) > 128:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=[
+                {
+                    "loc": ["header", "X-Correlation-ID"],
+                    "msg": "Header value must be at most 128 characters",
+                    "type": "string_too_long",
+                }
+            ],
+        )
+
     try:
         payload = LeadWebhookPayload.model_validate_json(raw_body)
     except ValidationError as exc:
@@ -47,12 +77,12 @@ async def receive_lead_webhook(
             detail=sanitized_errors,
         ) from exc
 
-    correlation_id = (x_correlation_id or "").strip() or str(uuid.uuid4())
+    correlation_id = normalized_correlation_id or str(uuid.uuid4())
 
     result = await ingest_webhook_lead(
         tenant=tenant,
         payload=payload,
-        idempotency_key=x_idempotency_key,
+        idempotency_key=normalized_idempotency_key,
         correlation_id=correlation_id,
         session_factory=session_factory,
     )

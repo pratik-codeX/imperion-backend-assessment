@@ -122,8 +122,8 @@ class LLMClient:
         validated, raw_parsed = validate_llm_json(raw_text)
         return validated, raw_parsed, self.model_name
 
-    @staticmethod
     def _build_openai_payload(
+        self,
         lead_input: QualifyLeadInput,
         *,
         correction_feedback: str | None = None,
@@ -155,7 +155,7 @@ class LLMClient:
                 }
             )
         return {
-            "model": settings.OPENAI_MODEL,
+            "model": self.settings.OPENAI_MODEL,
             "temperature": 0,
             "response_format": {"type": "json_object"},
             "messages": messages,

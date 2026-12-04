@@ -165,6 +165,50 @@ async def test_llm_client_openai_mode_and_self_correction_bound() -> None:
 
 
 @pytest.mark.asyncio
+async def test_llm_client_uses_injected_settings_openai_model() -> None:
+    captured_models: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_models.append(body.get("model", ""))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "score": 81,
+                                    "tier": "HOT",
+                                    "intent_category": "enterprise_demo",
+                                    "reasoning": "Custom model check.",
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    custom_cfg = Settings(
+        _env_file=None,
+        OPENAI_API_KEY="sk-custom-key",
+        OPENAI_BASE_URL="https://api.openai.local/v1",
+        OPENAI_MODEL="gpt-4.1-mini",
+    )
+    client = LLMClient(custom_cfg)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        out, _, model_name = await client.qualify_lead(
+            _sample_input(), http_client=http_client
+        )
+
+    assert out.score == 81
+    assert captured_models == ["gpt-4.1-mini"]
+    assert model_name == "gpt-4.1-mini"
+
+
+@pytest.mark.asyncio
 async def test_self_correction_stops_at_max_2_retries() -> None:
     calls = 0
 

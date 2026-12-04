@@ -329,6 +329,56 @@ async def test_30_concurrent_identical_webhooks_create_one_lead_and_one_intent(
 
 
 @pytest.mark.asyncio
+async def test_50_concurrent_identical_webhooks_create_one_lead_and_one_intent(
+    webhook_env,
+) -> None:
+    client, tenant_a, _, app_factory = webhook_env
+    raw_body = json.dumps(
+        {
+            "external_lead_id": "burst-lead-50",
+            "name": "Burst Fifty",
+            "company": "Burst Inc",
+            "email": "burst50@burst.example",
+            "message": "50x concurrent burst test",
+        }
+    ).encode("utf-8")
+    headers = _signed_headers(
+        raw_body,
+        tenant_a.webhook_secret,
+        **{"X-Idempotency-Key": "burst-idem-50"},
+    )
+
+    responses = await asyncio.gather(
+        *[
+            client.post(
+                f"/v1/webhooks/{tenant_a.slug}/leads",
+                content=raw_body,
+                headers=headers,
+            )
+            for _ in range(50)
+        ]
+    )
+
+    status_codes = [r.status_code for r in responses]
+    assert 500 not in status_codes
+    assert all(code in (200, 202) for code in status_codes)
+    assert status_codes.count(202) == 1
+    assert status_codes.count(200) == 49
+
+    payloads = [r.json() for r in responses]
+    lead_ids = {p["lead_id"] for p in payloads}
+    assert len(lead_ids) == 1
+    assert sum(1 for p in payloads if p["enqueue_intent_created"]) == 1
+    assert sum(1 for p in payloads if not p["duplicate"]) == 1
+
+    async with tenant_transaction(tenant_a.id, app_factory) as session:
+        leads = (await session.execute(select(Lead))).scalars().all()
+        intents = (await session.execute(select(OutboxEvent))).scalars().all()
+        assert len(leads) == 1
+        assert len(intents) == 1
+
+
+@pytest.mark.asyncio
 async def test_cross_tenant_isolation_and_missing_context_protection(
     webhook_env,
 ) -> None:

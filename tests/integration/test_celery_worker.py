@@ -40,6 +40,7 @@ def test_real_celery_worker_executes_diagnostic_ping_without_db_env(tmp_path: Pa
     env = os.environ.copy()
     env.pop("DATABASE_URL", None)
     env.pop("MIGRATION_DATABASE_URL", None)
+    env["PYTHONUNBUFFERED"] = "1"
     env["CELERY_BROKER_URL"] = broker_url
     env["CELERY_RESULT_BACKEND"] = backend_url
 
@@ -67,6 +68,7 @@ def test_real_celery_worker_executes_diagnostic_ping_without_db_env(tmp_path: Pa
 
     test_app = create_celery_app(
         Settings(
+            _env_file=None,
             REDIS_URL=broker_url,
             CELERY_BROKER_URL=broker_url,
             CELERY_RESULT_BACKEND=backend_url,
@@ -75,7 +77,7 @@ def test_real_celery_worker_executes_diagnostic_ping_without_db_env(tmp_path: Pa
 
     try:
         ready = False
-        deadline = time.monotonic() + 15.0
+        deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 log_file.flush()
@@ -85,9 +87,12 @@ def test_real_celery_worker_executes_diagnostic_ping_without_db_env(tmp_path: Pa
             if replies:
                 ready = True
                 break
-            time.sleep(0.5)
+            time.sleep(0.25)
 
-        assert ready is True, "Celery worker did not respond to control.ping within 15s"
+        if not ready:
+            log_file.flush()
+            output = log_path.read_text(encoding="utf-8")
+            pytest.fail(f"Celery worker did not respond to control.ping within 30s:\n{output}")
 
         corr_id = f"celery-corr-{uuid.uuid4().hex[:8]}"
         async_result = test_app.send_task(

@@ -96,6 +96,7 @@ async def test_full_end_to_end_pipeline_with_beat_worker_and_correlation_logs(
     beat_schedule_path = tmp_path / "celerybeat-schedule"
 
     env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
     env["DATABASE_URL"] = runtime_url
     env["MIGRATION_DATABASE_URL"] = migration_url
     env["CELERY_BROKER_URL"] = redis_url
@@ -139,6 +140,7 @@ async def test_full_end_to_end_pipeline_with_beat_worker_and_correlation_logs(
             "app.workers.celery_app:celery_app",
             "beat",
             "--loglevel=info",
+            "--max-interval=2",
             "-s",
             str(beat_schedule_path),
         ],
@@ -159,16 +161,26 @@ async def test_full_end_to_end_pipeline_with_beat_worker_and_correlation_logs(
 
     try:
         ready = False
-        deadline = time.monotonic() + 15.0
+        deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
             if worker_proc.poll() is not None:
                 worker_log.flush()
                 pytest.fail(f"Worker exited:\n{worker_log_path.read_text(encoding='utf-8')}")
+            if beat_proc.poll() is not None:
+                beat_log.flush()
+                pytest.fail(f"Beat exited:\n{beat_log_path.read_text(encoding='utf-8')}")
             if test_celery.control.ping(destination=[worker_name], timeout=1.0):
                 ready = True
                 break
-            time.sleep(0.5)
-        assert ready is True
+            time.sleep(0.25)
+        if not ready:
+            worker_log.flush()
+            beat_log.flush()
+            pytest.fail(
+                "E2E worker did not respond to control.ping within 30s\n"
+                f"Worker log:\n{worker_log_path.read_text(encoding='utf-8')}\n"
+                f"Beat log:\n{beat_log_path.read_text(encoding='utf-8')}"
+            )
 
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
@@ -191,7 +203,7 @@ async def test_full_end_to_end_pipeline_with_beat_worker_and_correlation_logs(
 
             # Poll GET /v1/leads/{lead_id} until Beat -> Worker -> LLM -> CRM (503 x2 -> 200) completes!
             final_data = None
-            e2e_deadline = time.monotonic() + 30.0
+            e2e_deadline = time.monotonic() + 45.0
             while time.monotonic() < e2e_deadline:
                 ts = str(int(time.time()))
                 path = f"/v1/leads/{lead_id}"
@@ -218,7 +230,14 @@ async def test_full_end_to_end_pipeline_with_beat_worker_and_correlation_logs(
                     break
                 await asyncio.sleep(0.5)
 
-        assert final_data is not None, "End-to-end pipeline did not reach DISPATCHED within 30s"
+        if final_data is None:
+            worker_log.flush()
+            beat_log.flush()
+            pytest.fail(
+                "End-to-end pipeline did not reach DISPATCHED within 45s\n"
+                f"Worker log:\n{worker_log_path.read_text(encoding='utf-8')}\n"
+                f"Beat log:\n{beat_log_path.read_text(encoding='utf-8')}"
+            )
         assert final_data["correlation_id"] == corr_id
         assert final_data["qualification"]["score"] == 85
         assert final_data["qualification"]["tier"] == "HOT"

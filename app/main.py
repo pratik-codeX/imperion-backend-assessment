@@ -44,6 +44,3 @@ app.include_router(leads_router)
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "booted"}
-
-
-# TODO: Wire v1 tenant-scoped lead routers and GET /health/ready dependency checks here.

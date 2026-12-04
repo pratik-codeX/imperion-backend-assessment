@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.api.v1.leads import router as leads_router
 from app.api.v1.webhooks import router as webhooks_router
 from app.database import dispose_engine
 
@@ -20,6 +21,7 @@ app = FastAPI(
 )
 
 app.include_router(webhooks_router)
+app.include_router(leads_router)
 
 
 @app.get("/health")

@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     CRM_HTTP_TIMEOUT_SECONDS: float = 10.0
     CRM_RETRY_BASE_DELAY_SECONDS: float = 1.0
     CRM_DLQ_REDIS_KEY: str = "dlq:crm_delivery"
+    API_HMAC_TOLERANCE_SECONDS: int = 300
 
     @model_validator(mode="after")
     def _validate_celery_limits(self) -> "Settings":
